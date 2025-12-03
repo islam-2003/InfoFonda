@@ -1,0 +1,185 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[french]{babel}
+\usepackage{amsmath, amssymb}
+\usepackage{hyperref}
+\usepackage{geometry}
+\geometry{margin=1in}
+
+\title{\textbf{Projet INFO-F302} \\ Réduction du problème des poules contraint vers SAT}
+\author{Anass L'marzguioui 000537609 \and Islam Mekhiouba 000538266 \and Ali Bahja 000534976}
+\date{\today}
+
+\begin{document}
+	\maketitle
+	\tableofcontents
+	\newpage
+	
+	\section*{Introduction}
+	Le problème des poules contraint est un problème de décision : étant donné un temps maximal $T$, 
+	on demande s'il existe une suite de traversées respectant les contraintes (capacité de la barque, 
+	durée maximale des poules embarquées, alternance aller/retour, etc.) qui permette à toutes les poules 
+	d’atteindre la berge B avant $T$. 
+	Pour l’encoder en SAT, nous discrétisons le temps et introduisons des variables représentant les 
+	départs, durées, positions des poules et de la barque, conformément aux suggestions de l’énoncé. 
+	Nous décrivons ci-dessous une réduction polynomiale complète.
+	
+	\section{Variables propositionnelles}
+	
+	Nous utilisons les variables proposées dans l’énoncé :
+	
+	\begin{itemize}
+		\item $\text{dep}_{t,p,s}$ : vraie s’il y a un départ à l’instant $t$ contenant la poule $p$ et de type $s \in \{\text{Aller},\text{Ret}\}$.
+		\item $A_{p,t}$ (resp. $B_{p,t}$) : la poule $p$ est sur la berge A (resp. B) à l’instant $t$.
+		\item $\text{dur}_{t,d}$ : vraie s’il y a un départ à l’instant $t$ dont la traversée dure exactement $d$ minutes.
+		\item $\text{side}_t$ : vraie si la barque est du côté A à l’instant $t$, fausse sinon.
+		\item $\text{DEP}_t$ : vraie s’il existe un départ à l’instant $t$.
+		\item $\text{ARR}_t$ : vraie s’il existe une arrivée à l’instant $t$.
+		\item $\text{ALL}_t$ : vraie si toutes les poules sont sur la berge B à l’instant $t$.
+	\end{itemize}
+	
+	Ces variables suffisent à reconstruire entièrement une solution valide.
+	
+	\section{Contraintes de base}
+	
+	\paragraph{Conditions initiales.}
+	À l’instant $t=0$, toutes les poules sont sur A et la barque est également du côté A :
+	\[
+	A_{p,0} \quad\text{et}\quad \text{side}_0 \qquad (\forall p),
+	\]
+	\[
+	\neg B_{p,0} \qquad (\forall p).
+	\]
+	
+	\paragraph{Localisation unique.}
+	À tout instant une poule se trouve sur exactement une berge :
+	\[
+	A_{p,t} \oplus B_{p,t} \qquad (\forall p,t).
+	\]
+	
+	\section{Départs et arrivées}
+	
+	\paragraph{Définition de \texttt{DEP} et \texttt{ARR}.}
+	Un départ existe à $t$ ssi au moins une poule part :
+	\[
+	\text{DEP}_t \;\leftrightarrow\; \bigvee_{p,s} \text{dep}_{t,p,s}.
+	\]
+	
+	Une arrivée existe à $t$ ssi il existe un instant $t_0$ et une durée $d$ tels que $t_0+d=t$ :
+	\[
+	\text{ARR}_t \;\leftrightarrow\; \bigvee_{\substack{t_0,d \\ t_0+d=t}} \text{dur}_{t_0,d}.
+	\]
+	
+	\paragraph{Condition finale.}
+	\[
+	\text{ALL}_t \;\leftrightarrow\; \bigwedge_{p=1}^N B_{p,t},
+	\qquad
+	\bigvee_{t=0}^T \text{ALL}_t.
+	\]
+	
+	\section{Contraintes sur les voyages}
+	
+	\paragraph{Sens des voyages.}
+	Un seul sens de voyage est permis à chaque instant :
+	\[
+	\left(\bigvee_p \text{dep}_{t,p,\text{Aller}}\right)
+	\Rightarrow 
+	\neg\left(\bigvee_p \text{dep}_{t,p,\text{Ret}}\right),
+	\]
+	et réciproquement.
+	
+	Compatibilité avec la position de la barque :
+	\[
+	\text{dep}_{t,p,\text{Aller}} \Rightarrow \text{side}_t \land A_{p,t},
+	\qquad
+	\text{dep}_{t,p,\text{Ret}} \Rightarrow \neg\text{side}_t \land B_{p,t}.
+	\]
+	
+	\paragraph{Capacité de la barque.}
+	\[
+	\text{Card}\left(\{\text{dep}_{t,p,s} : p=1,\dots,N\}\right) \le C.
+	\]
+	
+	\paragraph{Durée des voyages.}
+	\[
+	\text{DEP}_t \Rightarrow \bigvee_d \text{dur}_{t,d},
+	\qquad
+	\text{Card}\left(\{\text{dur}_{t,d}\}_d\right) \le 1.
+	\]
+	
+	La durée est le maximum des $T_p$ des poules embarquées :
+	\[
+	\text{dep}_{t,p,s} \Rightarrow \bigvee_{d \ge T_p} \text{dur}_{t,d},
+	\]
+	\[
+	\text{dur}_{t,d} \Rightarrow \bigvee_{\substack{p,s \\ T_p=d}} \text{dep}_{t,p,s}.
+	\]
+	
+	\paragraph{Non-chevauchement des trajets.}
+	\[
+	\text{dur}_{t,d} \Rightarrow \bigwedge_{k=1}^{d-1} \neg \text{DEP}_{t+k}.
+	\]
+	
+	\paragraph{Évolution de la barque.}
+	\[
+	\neg\text{ARR}_t \Rightarrow (\text{side}_t \leftrightarrow \text{side}_{t-1}).
+	\]
+	
+	\[
+	\text{dur}_{t,d} \land \bigvee_p \text{dep}_{t,p,\text{Aller}} \Rightarrow \neg \text{side}_{t+d},
+	\]
+	\[
+	\text{dur}_{t,d} \land \bigvee_p \text{dep}_{t,p,\text{Ret}} \Rightarrow \text{side}_{t+d}.
+	\]
+	
+	\section{Évolution de la position des poules}
+	
+	Une poule ne change de berge qu’à l’arrivée du voyage auquel elle participe.
+	
+	Pour un aller partant à $t$ et durant $d$ :
+	\[
+	\text{dep}_{t,p,\text{Aller}} \Rightarrow
+	\left(A_{p,u} \;\text{pour tout } u \in [t,t+d-1]\right),
+	\qquad
+	\text{dep}_{t,p,\text{Aller}} \Rightarrow B_{p,t+d}.
+	\]
+	
+	Le cas du retour est symétrique.  
+	Si une poule ne voyage pas :
+	\[
+	\big(\neg\text{dep}_{t,p,\text{Aller}} \land \neg\text{dep}_{t,p,\text{Ret}}\big)
+	\Rightarrow
+	(A_{p,t+1} \leftrightarrow A_{p,t}).
+	\]
+	
+	\section*{Résumé des contraintes}
+	Les contraintes se regroupent en :
+	\begin{enumerate}
+		\item Contraintes structurelles : positions initiales, exclusivité $A/B$, position de la barque.
+		\item Contraintes de voyage : capacité, sens unique, durée maximale, non-chevauchement.
+		\item Mise à jour des positions : changement de berge seulement à l’arrivée.
+		\item Condition finale : toutes les poules doivent être sur B avant $T$.
+	\end{enumerate}
+	
+	\section{Taille et correction de la réduction}
+	
+	\paragraph{Taille.}
+	Le nombre de variables est en $O(NT + TD_{\max})$, où $D_{\max} = \max_i T_i$.  
+	Le nombre de clauses est polynomial en $N$, $C$ et $T$ (fourni en base unaire).  
+	La réduction est donc polynomiale.
+	
+	\paragraph{Correction.}
+	Toute solution valide du problème induit une valuation satisfaisant toutes les contraintes. 
+	Réciproquement, toute valuation satisfaisante décrit une séquence cohérente de trajets respectant 
+	les règles du problème, où les durées sont correctes, la capacité n’est jamais dépassée, et les poules 
+	arrivent effectivement sur B avant $T$.  
+	Ainsi, la formule SAT obtenue est satisfaisable si et seulement si le problème des poules contraint 
+	admet une solution.
+	
+	\section*{Conclusion}
+	Nous avons présenté une réduction logique complète et fidèle du problème des poules contraint vers SAT. 
+	La modélisation respecte les suggestions de l’énoncé et permet, via un solveur SAT, de décider 
+	efficacement si le temps imposé $T$ est suffisant pour faire traverser toutes les poules.
+	
+\end{document}
