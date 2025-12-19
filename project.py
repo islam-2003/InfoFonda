@@ -43,6 +43,8 @@ def gen_solution(durations: list[int], c: int, T: int):
             cnf.append([-DEP(p, k), -DIR(k), A(p, k)])
             cnf.append([-DEP(p, k), DIR(k), -A(p, k)])
 
+
+
     # Position updates
     for k in range(M - 1):
         for p in range(N):
@@ -58,6 +60,14 @@ def gen_solution(durations: list[int], c: int, T: int):
             for d in durations:
                 if d < Ti:
                     cnf.append([-DEP(p, k), -DUR(k, d)])
+    # Direction consistency
+    for k in range(M - 1):
+        cnf.append([-DIR(k), DIR(k + 1)])
+        cnf.append([DIR(k), -DIR(k + 1)])
+
+    # No empty crossings
+    for k in range(M):
+        cnf.append([DEP(p, k) for p in range(N)])
 
     # Goal: all chickens on B at end
     for p in range(N):
