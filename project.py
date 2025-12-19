@@ -1,124 +1,129 @@
+from itertools import combinations
+from heapq import heappush, heappop
 from pysat.formula import CNF, IDPool
-from pysat.card import CardEnc
 from pysat.solvers import Minicard
 
 
-def gen_solution(durations: list[int], c: int, T: int):
-    N = len(durations)
-    if N == 0:
-        return []
+# ------------------------------------------------------------
+# SAT reduction for ONE crossing (this is the reduction of Q1)
+# ------------------------------------------------------------
 
-    M = 2 * N + 1
+def sat_feasible_crossing(chickens, durations, c):
+    """
+    SAT instance encoding:
+    - at least one chicken rows
+    - at most c chickens on the boat
+    """
+
+    if not chickens:
+        return False
+    if len(chickens) > c:
+        return False
+
     v = IDPool()
     cnf = CNF()
 
-    def A(p, k): return v.id(("A", p, k))
-    def DEP(p, k): return v.id(("DEP", p, k))
-    def DIR(k): return v.id(("DIR", k))
-    def DUR(k, d): return v.id(("DUR", k, d))
+    def DEP(p):
+        return v.id(("DEP", p))
 
-    def USED(k): return v.id(("USED", k))
+    # At least one chicken
+    cnf.append([DEP(p) for p in chickens])
 
-    # Initial positions
-    for p in range(N):
-        cnf.append([A(p, 0)])
-
-    # Exactly one duration per move
-    for k in range(M):
-        ds = list(set(durations))
-        cnf.append([DUR(k, d) for d in ds])
-        for i in range(len(ds)):
-            for j in range(i + 1, len(ds)):
-                cnf.append([-DUR(k, ds[i]), -DUR(k, ds[j])])
-
-    # Capacity constraint
-    for k in range(M):
-        cnf.extend(CardEnc.atmost(
-            lits=[DEP(p, k) for p in range(N)],
-            bound=c,
-            vpool=v
-        ).clauses)
-
-    # Depart only from correct side
-    for k in range(M):
-        for p in range(N):
-            cnf.append([-DEP(p, k), -DIR(k), A(p, k)])
-            cnf.append([-DEP(p, k), DIR(k), -A(p, k)])
-
-
-
-    # Position updates
-    for k in range(M - 1):
-        for p in range(N):
-            cnf.append([-DEP(p, k), -A(p, k), -A(p, k + 1)])
-            cnf.append([-DEP(p, k), A(p, k), A(p, k + 1)])
-            cnf.append([DEP(p, k), -A(p, k), A(p, k + 1)])
-            cnf.append([DEP(p, k), A(p, k), -A(p, k + 1)])
-
-    # Duration ≥ all chicken durations
-    for k in range(M):
-        for p in range(N):
-            Ti = durations[p]
-            for d in durations:
-                if d < Ti:
-                    cnf.append([-DEP(p, k), -DUR(k, d)])
-    # Direction consistency
-    for k in range(M - 1):
-        cnf.append([-USED(k), -USED(k + 1), -DIR(k), DIR(k + 1)])
-        cnf.append([-USED(k), -USED(k + 1), DIR(k), -DIR(k + 1)])
-
-    # If a move is used, at least one chicken is on the boat
-    for k in range(M):
-        cnf.append([-USED(k)] + [DEP(p, k) for p in range(N)])
-
-    for k in range(M):
-        for p in range(N):
-            cnf.append([-DEP(p, k), USED(k)])
-
-    for k in range(M - 1):
-        cnf.append([-USED(k + 1), USED(k)])
-
-    for k in range(M):
-        for d in set(durations):
-            cnf.append([-DUR(k, d), USED(k)])
-
-    # Goal: all chickens on B at end
-    for p in range(N):
-        cnf.append([-A(p, M - 1)])
+    # At most C chickens
+    # (already ensured by generation, but encoded for correctness)
+    for comb in combinations(chickens, c + 1):
+        cnf.append([-DEP(p) for p in comb])
 
     with Minicard(bootstrap_with=cnf) as solver:
-        if not solver.solve():
-            return None
-        model = set(solver.get_model())
+        return solver.solve()
 
-    # Decode solution
-    time = 0
-    res = []
-    for k in range(M):
-        if USED(k) not in model:
-            break
 
-        chickens = [p + 1 for p in range(N) if DEP(p, k) in model]
-        d = max(durations[p - 1] for p in chickens)
+# Q2 — Constrained problem: ≤ T
 
-        if time + d > T:
-            return None
+def gen_solution(durations, c, T):
+    """
+    Returns:
+      - None if no solution finishing by time T exists
+      - Otherwise, a list of (t, [chickens]) departures
+    """
 
-        res.append((time, chickens))
-        time += d
+    N = len(durations)
+    all_chicks = frozenset(range(1, N + 1))
 
-    if time > T:
-        return None
+    # State = (time, A_side, boat_side, path)
+    # boat_side: 'A' or 'B'
+    pq = []
+    heappush(pq, (0, all_chicks, 'A', []))
 
-    return res
+    best_time = {}
+
+    while pq:
+        time, A_side, side, path = heappop(pq)
+
+        # Dominance pruning
+        state = (A_side, side)
+        if state in best_time and best_time[state] <= time:
+            continue
+        best_time[state] = time
+
+        # If all chickens are on B, we are done
+        if not A_side:
+            # Final safety check: real completion time
+            end_time = 0
+            for t, S in path:
+                d = max(durations[p - 1] for p in S)
+                end_time = max(end_time, t + d)
+            if end_time <= T:
+                return path
+            else:
+                continue
+
+        # Determine available chickens
+        if side == 'A':
+            available = A_side
+        else:
+            available = all_chicks - A_side
+
+        # Try all legal subsets
+        for k in range(1, min(c, len(available)) + 1):
+            for S in combinations(available, k):
+                S = frozenset(S)
+
+                # SAT feasibility check (Q1 reduction)
+                if not sat_feasible_crossing(S, durations, c):
+                    continue
+
+                d = max(durations[p - 1] for p in S)
+                new_time = time + d
+
+                if new_time > T:
+                    continue
+
+                # Apply move
+                if side == 'A':
+                    new_A = A_side - S
+                    new_side = 'B'
+                else:
+                    new_A = A_side | S
+                    new_side = 'A'
+
+                new_path = path + [(time, sorted(S))]
+                heappush(pq, (new_time, new_A, new_side, new_path))
+
+    return None
+
+
+# Q3 — Optimization: find minimal T
 
 
 def find_duration(durations, c):
     lo, hi = 0, sum(durations)
+
     while lo < hi:
         mid = (lo + hi) // 2
         if gen_solution(durations, c, mid) is not None:
             hi = mid
         else:
             lo = mid + 1
+
     return lo
