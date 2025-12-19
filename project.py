@@ -17,6 +17,8 @@ def gen_solution(durations: list[int], c: int, T: int):
     def DIR(k): return v.id(("DIR", k))
     def DUR(k, d): return v.id(("DUR", k, d))
 
+    def USED(k): return v.id(("USED", k))
+
     # Initial positions
     for p in range(N):
         cnf.append([A(p, 0)])
@@ -62,12 +64,23 @@ def gen_solution(durations: list[int], c: int, T: int):
                     cnf.append([-DEP(p, k), -DUR(k, d)])
     # Direction consistency
     for k in range(M - 1):
-        cnf.append([-DIR(k), DIR(k + 1)])
-        cnf.append([DIR(k), -DIR(k + 1)])
+        cnf.append([-USED(k), -USED(k + 1), -DIR(k), DIR(k + 1)])
+        cnf.append([-USED(k), -USED(k + 1), DIR(k), -DIR(k + 1)])
 
-    # No empty crossings
+    # If a move is used, at least one chicken is on the boat
     for k in range(M):
-        cnf.append([DEP(p, k) for p in range(N)])
+        cnf.append([-USED(k)] + [DEP(p, k) for p in range(N)])
+
+    for k in range(M):
+        for p in range(N):
+            cnf.append([-DEP(p, k), USED(k)])
+
+    for k in range(M - 1):
+        cnf.append([-USED(k + 1), USED(k)])
+
+    for k in range(M):
+        for d in set(durations):
+            cnf.append([-DUR(k, d), USED(k)])
 
     # Goal: all chickens on B at end
     for p in range(N):
@@ -82,12 +95,15 @@ def gen_solution(durations: list[int], c: int, T: int):
     time = 0
     res = []
     for k in range(M):
+        if USED(k) not in model:
+            break
+
         chickens = [p + 1 for p in range(N) if DEP(p, k) in model]
-        if not chickens:
-            continue
         d = max(durations[p - 1] for p in chickens)
+
         if time + d > T:
             return None
+
         res.append((time, chickens))
         time += d
 
