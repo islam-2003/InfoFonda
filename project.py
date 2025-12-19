@@ -4,9 +4,8 @@ from pysat.formula import CNF, IDPool
 from pysat.solvers import Minicard
 
 
-# ------------------------------------------------------------
 # SAT reduction for ONE crossing (this is the reduction of Q1)
-# ------------------------------------------------------------
+
 
 def sat_feasible_crossing(chickens, durations, c):
     """
@@ -79,11 +78,7 @@ def gen_solution(durations, c, T):
                 continue
 
         # Determine available chickens
-        if side == 'A':
-            available = A_side
-        else:
-            available = all_chicks - A_side
-
+        available = A_side if side == 'A' else all_chicks - A_side
         # Try all legal subsets
         for k in range(1, min(c, len(available)) + 1):
             for S in combinations(available, k):
