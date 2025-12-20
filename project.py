@@ -1,161 +1,158 @@
-def gen_solution(durations: list[int], c: int, T: int) -> None | list[tuple]:
-    # We'll implement a deterministic exact solver using shortest-path (Dijkstra)
-    # over the state space. State: bitmask of chickens on the A side (1 means on A),
-    # and boat side implied (boat starts on A). Boat side can be deduced from number
-    # of trips taken parity, but easier: include boat side in state (0=A,1=B).
-    # Transitions: choose a non-empty subset of up to c chickens from the boat side,
-    # move them to the other side; cost is max duration among chosen chickens.
-    # We'll compute shortest path from initial state (all on A, boat on A) to
-    # goal state (none on A, boat on B). If shortest cost <= T, reconstruct
-    # the sequence of departures with start times.
+import itertools
+from pysat.formula import CNF, IDPool
+from pysat.solvers import Minicard
+from pysat.card import CardEnc
 
-    from heapq import heappush, heappop
 
+def gen_solution(durations, c, T):
+    """
+    SAT-based solver: Maps the problem to K discrete crossing steps.
+    """
+    if not durations: return []
     N = len(durations)
-    if N == 0:
-        return []
+    v = IDPool()
+    cnf = CNF()
 
-    # Precompute subset lists per side
-    # Represent positions as bitmask: bit i (0-based) = 1 if chicken i is on A
-    all_on_A = (1 << N) - 1
-    start_state = (all_on_A, 0)  # (mask, boat_side) boat_side 0=A,1=B
-    goal_mask = 0
+    # K is the maximum number of crossings. 2*N is always sufficient.
+    K = 2 * N
 
-    # priority queue for Dijkstra: (cost, mask, boat_side)
-    pq = []
-    heappush(pq, (0, start_state[0], start_state[1]))
-    dist = {start_state: 0}
-    parent = {start_state: None}  # parent state and move
-    move_info = {}  # state -> (chosen_list)
+    # Helper functions for variable IDs
+    def at_A(p, k):
+        return v.id(f"A_{p}_{k}")  # Chicken p is at Bank A before step k
 
-    # Precompute subsets grouped by mask and boat side for efficiency
-    from itertools import combinations
+    def boat_at_A(k):
+        return v.id(f"boat_{k}")  # Boat is at Bank A before step k
 
-    # helper: list of subsets (as tuple of indices) available when boat on side s for mask
-    def subsets_for(mask, side):
-        # if side==0, choose from A (bits 1); if side==1 choose from B (bits 0)
-        candidates = []
-        if side == 0:
-            bits = mask
-        else:
-            bits = (~mask) & all_on_A
-        idxs = [i for i in range(N) if (bits >> i) & 1]
-        res = []
-        # must choose at least one and at most c
-        for k in range(1, min(c, len(idxs)) + 1):
-            for comb in combinations(idxs, k):
-                res.append(tuple(comb))
-        return res
+    def move(p, k):
+        return v.id(f"move_{p}_{k}")  # Chicken p is on the boat during step k
 
-    # Dijkstra
-    while pq:
-        cost, mask, side = heappop(pq)
-        state = (mask, side)
-        if dist.get(state, float('inf')) < cost:
-            continue
-        if mask == goal_mask and side == 1:
-            break
-        # enumerate moves
-        for comb in subsets_for(mask, side):
-            # compute new mask and side
-            if side == 0:
-                # move from A to B: remove bits
-                new_mask = mask
-                for i in comb:
-                    new_mask &= ~(1 << i)
-            else:
-                # move from B to A: add bits
-                new_mask = mask
-                for i in comb:
-                    new_mask |= (1 << i)
-            new_side = 1 - side
-            duration = max(durations[i] for i in comb)
-            new_cost = cost + duration
-            new_state = (new_mask, new_side)
-            if new_cost < dist.get(new_state, float('inf')):
-                dist[new_state] = new_cost
-                parent[new_state] = state
-                move_info[new_state] = comb
-                heappush(pq, (new_cost, new_mask, new_side))
+    def time(k, t):
+        return v.id(f"time_{k}_{t}")  # Global time at the START of step k
 
-    final_state = (goal_mask, 1)
-    if final_state not in dist:
-        return None
-    if dist[final_state] > T:
-        return None
+    def active(k):
+        return v.id(f"act_{k}")  # Step k is a real crossing trip
 
-    # reconstruct path from start to final_state
-    path = []  # list of (comb, duration) in forward order
-    s = final_state
-    while parent[s] is not None:
-        comb = move_info[s]
-        dur = max(durations[i] for i in comb)
-        path.append((comb, dur))
-        s = parent[s]
-    path.reverse()
+    # 1. Initial State
+    for p in range(1, N + 1):
+        cnf.append([at_A(p, 0)])
+    cnf.append([boat_at_A(0)])
+    cnf.append([time(0, 0)])
 
-    # convert combos to 1-based indices and produce start times
-    res = []
-    cur = 0
-    for comb, dur in path:
-        # comb is tuple of 0-based indices
-        players = [i + 1 for i in comb]
-        res.append((cur, players))
-        cur += dur
-    return res
+    # 2. Transition Logic (for each step k)
+    for k in range(K):
+        m_k = [move(p, k) for p in range(1, N + 1)]
+
+        # --- Boat/Chicken Synchronization ---
+        for p in range(1, N + 1):
+            # If p moves, p and boat MUST be on the same side
+            cnf.append([-move(p, k), -boat_at_A(k), at_A(p, k)])  # M and Boat@A -> Chicken@A
+            cnf.append([-move(p, k), boat_at_A(k), -at_A(p, k)])  # M and Boat@B -> Chicken@B
+
+        # --- Capacity and Activity ---
+        # If step is active, at least 1 and at most c chickens move
+        cnf.append([-active(k)] + m_k)
+        cnf.extend(CardEnc.atmost(lits=m_k, bound=c, vpool=v))
+        # If step is not active, zero chickens move
+        for p in range(1, N + 1):
+            cnf.append([active(k), -move(p, k)])
+
+        # --- State Evolution ---
+        # Boat flips bank if active, stays if not
+        cnf.append([-active(k), -boat_at_A(k), -boat_at_A(k + 1)])
+        cnf.append([-active(k), boat_at_A(k), boat_at_A(k + 1)])
+        cnf.append([active(k), -boat_at_A(k), boat_at_A(k + 1)])
+        cnf.append([active(k), boat_at_A(k), -boat_at_A(k + 1)])
+
+        for p in range(1, N + 1):
+            # Chicken location changes only if they move
+            cnf.append([-move(p, k), -at_A(p, k), -at_A(p, k + 1)])
+            cnf.append([-move(p, k), at_A(p, k), at_A(p, k + 1)])
+            cnf.append([move(p, k), -at_A(p, k), at_A(p, k + 1)])
+            cnf.append([move(p, k), at_A(p, k), -at_A(p, k + 1)])
+
+        # --- Time Progression ---
+        for t_now in range(T + 1):
+            # If not active, T_{k+1} = T_k
+            cnf.append([active(k), -time(k, t_now), time(k + 1, t_now)])
+
+            # If active, for each mover p, T_{k+1} >= T_k + duration(p)
+            for p in range(1, N + 1):
+                d_p = durations[p - 1]
+                if t_now + d_p > T:
+                    cnf.append([-active(k), -time(k, t_now), -move(p, k)])
+                else:
+                    # Next step cannot start before current trip arrives
+                    for t_illegal in range(t_now + d_p):
+                        cnf.append([-active(k), -time(k, t_now), -move(p, k), -time(k + 1, t_illegal)])
+
+            # Monotonicity: Time never goes backwards
+            cnf.append([-time(k, t_now)] + [time(k + 1, t_next) for t_next in range(t_now, T + 1)])
+
+        # Each step has exactly one timestamp
+        cnf.extend(CardEnc.equals(lits=[time(k, t) for t in range(T + 1)], bound=1, vpool=v))
+
+        # --- Padding/Goal Logic ---
+        # If the goal isn't reached, the step MUST be active (enforces progress)
+        is_goal_k = v.id(f"goal_{k}")
+        cnf.append([is_goal_k] + [at_A(p, k) for p in range(1, N + 1)])
+        for p in range(1, N + 1):
+            cnf.append([-is_goal_k, -at_A(p, k)])
+        cnf.append([is_goal_k, active(k)])
+
+    # 3. Final Goal: All chickens on Bank B at end of step K
+    for p in range(1, N + 1):
+        cnf.append([-at_A(p, K)])
+
+    # 4. Solver Execution
+    with Minicard(bootstrap_with=cnf) as solver:
+        if solver.solve():
+            model = set(solver.get_model())
+            solution = []
+            for k in range(K):
+                if active(k) in model:
+                    t_val = next(t for t in range(T + 1) if time(k, t) in model)
+                    movers = [p for p in range(1, N + 1) if move(p, k) in model]
+                    solution.append((t_val, sorted(movers)))
+                else:
+                    break
+            return solution
+    return None
 
 
-def find_duration(durations: list[int], c: int) -> int:
-    # compute minimal total duration using the same Dijkstra as in gen_solution
-    from heapq import heappush, heappop
-    N = len(durations)
-    if N == 0:
+def find_duration(durations, c):
+    """
+    Recherche binaire basée sur gen_solution pour trouver la durée minimale T.
+    """
+    if not durations:
         return 0
-    all_on_A = (1 << N) - 1
-    start_state = (all_on_A, 0)
-    goal_state = (0, 1)
-    pq = []
-    heappush(pq, (0, start_state[0], start_state[1]))
-    dist = {start_state: 0}
 
-    from itertools import combinations
+    # Détermination d'une borne supérieure sûre pour la recherche binaire.
+    # La somme de toutes les durées est une borne supérieure raisonnable pour le temps minimal.
+    # Nous utilisons une borne plus large pour être sûr de couvrir tous les cas.
+    T_upper = sum(durations) * 2
+    
+    # Pour l'exemple N=4, T={1, 3, 6, 8}, T_upper = 36.
+    # L'énoncé mentionne que toutes les poules peuvent traverser en 18 minutes.
+    # Si T_upper est trop petit, nous pourrions manquer la solution.
+    # Une borne supérieure très sûre est 2 * N * max(durations)
+    T_upper = max(T_upper, 2 * len(durations) * max(durations) if durations else 0)
+    
+    low = 0
+    high = T_upper
+    min_duration = -1
 
-    def subsets_for(mask, side):
-        candidates = []
-        if side == 0:
-            bits = mask
+    while low <= high:
+        mid = (low + high) // 2
+        
+        # gen_solution renvoie une solution si le temps est <= mid
+        solution = gen_solution(durations, c, mid)
+        
+        if solution is not None:
+            # Solution trouvée, on enregistre le temps et on essaie un temps plus petit
+            min_duration = mid
+            high = mid - 1
         else:
-            bits = (~mask) & all_on_A
-        idxs = [i for i in range(N) if (bits >> i) & 1]
-        res = []
-        for k in range(1, min(c, len(idxs)) + 1):
-            for comb in combinations(idxs, k):
-                res.append(tuple(comb))
-        return res
-
-    while pq:
-        cost, mask, side = heappop(pq)
-        state = (mask, side)
-        if dist.get(state, float('inf')) < cost:
-            continue
-        if state == goal_state:
-            return cost
-        for comb in subsets_for(mask, side):
-            if side == 0:
-                new_mask = mask
-                for i in comb:
-                    new_mask &= ~(1 << i)
-            else:
-                new_mask = mask
-                for i in comb:
-                    new_mask |= (1 << i)
-            new_side = 1 - side
-            duration = max(durations[i] for i in comb)
-            new_cost = cost + duration
-            new_state = (new_mask, new_side)
-            if new_cost < dist.get(new_state, float('inf')):
-                dist[new_state] = new_cost
-                heappush(pq, (new_cost, new_mask, new_side))
-
-    # no solution (shouldn't happen)
-    return float('inf')
+            # Pas de solution, il faut plus de temps
+            low = mid + 1
+            
+    return min_duration
