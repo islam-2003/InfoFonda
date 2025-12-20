@@ -79,12 +79,18 @@ def gen_solution(durations, c, T):
             # If active, for each mover p, T_{k+1} >= T_k + duration(p)
             for p in range(1, N + 1):
                 d_p = durations[p - 1]
-                if t_now + d_p > T:
-                    cnf.append([-active(k), -time(k, t_now), -move(p, k)])
-                else:
-                    # Next step cannot start before current trip arrives
-                    for t_illegal in range(t_now + d_p):
-                        cnf.append([-active(k), -time(k, t_now), -move(p, k), -time(k + 1, t_illegal)])
+
+                # Si (actif ET poule p bouge ET départ à t_now)
+                # ALORS l'arrivée ne peut pas se faire avant t_now + d_p
+                # On bloque tous les t_next illégaux
+                limit = min(t_now + d_p, T + 1)
+                for t_next in range(limit):
+                    cnf.append([-active(k), -move(p, k), -time(k, t_now), -time(k + 1, t_next)])
+
+                # Monotonie : Le temps ne peut pas reculer (T_{k+1} >= T_k)
+                # Cette clause aide le solveur à "élaguer" les recherches impossibles
+            for t_prev in range(t_now):
+                cnf.append([-time(k, t_now), -time(k + 1, t_prev)])
 
             # Monotonicity: Time never goes backwards
             cnf.append([-time(k, t_now)] + [time(k + 1, t_next) for t_next in range(t_now, T + 1)])
@@ -122,29 +128,21 @@ def gen_solution(durations, c, T):
 
 def find_duration(durations, c):
     """
-    Dijkstra-based solver: Guaranteed to find the minimal time.
+    Trouve le temps minimal T pour que toutes les poules traversent.
+    Base sa recherche sur les appels successifs à gen_solution.
     """
-    import itertools
-    N = len(durations)
-    start_state = (tuple(range(N)), True)  # (indices of chickens at A, boat is at A)
-    pq = [(0, start_state)]
-    visited = {start_state: 0}
+    # Borne inférieure : au moins le temps de la poule la plus lente
+    # Borne supérieure : une somme pessimiste des durées (optionnel pour la boucle)
+    t = max(durations) if durations else 0
 
-    while pq:
-        d, (chickens_A, boat_A) = heapq.heappop(pq)
-        if d > visited.get((chickens_A, boat_A), float('inf')): continue
-        if not chickens_A: return d  # Goal state
+    while True:
+        # On appelle la fonction de la Question 2
+        result = gen_solution(durations, c, t)
 
-        current_bank = list(chickens_A) if boat_A else [i for i in range(N) if i not in chickens_A]
-        for size in range(1, c + 1):
-            for combo in itertools.combinations(current_bank, size):
-                move_d = max(durations[i] for i in combo)
-                next_d = d + move_d
-                next_A = tuple(sorted(set(chickens_A) - set(combo))) if boat_A else tuple(
-                    sorted(set(chickens_A) | set(combo)))
-                next_state = (next_A, not boat_A)
+        # Si une solution est trouvée (différente de None),
+        # c'est que ce 't' est le minimum possible.
+        if result is not None:
+            return t
 
-                if next_d < visited.get(next_state, float('inf')):
-                    visited[next_state] = next_d
-                    heapq.heappush(pq, (next_d, next_state))
-    return -1
+        # Sinon, on incrémente le temps et on recommence
+        t += 1
