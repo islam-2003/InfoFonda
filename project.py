@@ -1,124 +1,150 @@
-from itertools import combinations
-from heapq import heappush, heappop
+import heapq
+import itertools
 from pysat.formula import CNF, IDPool
 from pysat.solvers import Minicard
+from pysat.card import CardEnc
 
-
-# SAT reduction for ONE crossing (this is the reduction of Q1)
-
-
-def sat_feasible_crossing(chickens, durations, c):
-    """
-    SAT instance encoding:
-    - at least one chicken rows
-    - at most c chickens on the boat
-    """
-
-    if not chickens:
-        return False
-    if len(chickens) > c:
-        return False
-
-    v = IDPool()
-    cnf = CNF()
-
-    def DEP(p):
-        return v.id(("DEP", p))
-
-    # At least one chicken
-    cnf.append([DEP(p) for p in chickens])
-
-    # At most C chickens
-    # (already ensured by generation, but encoded for correctness)
-    for comb in combinations(chickens, c + 1):
-        cnf.append([-DEP(p) for p in comb])
-
-    with Minicard(bootstrap_with=cnf) as solver:
-        return solver.solve()
-
-
-# Q2 — Constrained problem: ≤ T
 
 def gen_solution(durations, c, T):
     """
-    Returns:
-      - None if no solution finishing by time T exists
-      - Otherwise, a list of (t, [chickens]) departures
+    SAT-based solver: Maps the problem to K discrete crossing steps.
     """
-
+    if not durations: return []
     N = len(durations)
-    all_chicks = frozenset(range(1, N + 1))
+    v = IDPool()
+    cnf = CNF()
 
-    # State = (time, A_side, boat_side, path)
-    # boat_side: 'A' or 'B'
-    pq = []
-    heappush(pq, (0, all_chicks, 'A', []))
+    # K is the maximum number of crossings. 2*N is always sufficient.
+    K = 2 * N
 
-    best_time = {}
+    # Helper functions for variable IDs
+    def at_A(p, k):
+        return v.id(f"A_{p}_{k}")  # Chicken p is at Bank A before step k
 
-    while pq:
-        time, A_side, side, path = heappop(pq)
+    def boat_at_A(k):
+        return v.id(f"boat_{k}")  # Boat is at Bank A before step k
 
-        # Dominance pruning
-        state = (A_side, side)
-        if state in best_time and best_time[state] <= time:
-            continue
-        best_time[state] = time
+    def move(p, k):
+        return v.id(f"move_{p}_{k}")  # Chicken p is on the boat during step k
 
-        # If all chickens are on B, we are done
-        if not A_side:
-            # Final safety check: real completion time
-            end_time = 0
-            for t, S in path:
-                d = max(durations[p - 1] for p in S)
-                end_time = max(end_time, t + d)
-            if end_time <= T:
-                return path
-            else:
-                continue
+    def time(k, t):
+        return v.id(f"time_{k}_{t}")  # Global time at the START of step k
 
-        # Determine available chickens
-        available = A_side if side == 'A' else all_chicks - A_side
-        # Try all legal subsets
-        for k in range(1, min(c, len(available)) + 1):
-            for S in combinations(available, k):
-                S = frozenset(S)
+    def active(k):
+        return v.id(f"act_{k}")  # Step k is a real crossing trip
 
-                # SAT feasibility check (Q1 reduction)
-                if not sat_feasible_crossing(S, durations, c):
-                    continue
+    # 1. Initial State
+    for p in range(1, N + 1):
+        cnf.append([at_A(p, 0)])
+    cnf.append([boat_at_A(0)])
+    cnf.append([time(0, 0)])
 
-                d = max(durations[p - 1] for p in S)
-                new_time = time + d
+    # 2. Transition Logic (for each step k)
+    for k in range(K):
+        m_k = [move(p, k) for p in range(1, N + 1)]
 
-                if new_time > T:
-                    continue
+        # --- Boat/Chicken Synchronization ---
+        for p in range(1, N + 1):
+            # If p moves, p and boat MUST be on the same side
+            cnf.append([-move(p, k), -boat_at_A(k), at_A(p, k)])  # M and Boat@A -> Chicken@A
+            cnf.append([-move(p, k), boat_at_A(k), -at_A(p, k)])  # M and Boat@B -> Chicken@B
 
-                # Apply move
-                if side == 'A':
-                    new_A = A_side - S
-                    new_side = 'B'
+        # --- Capacity and Activity ---
+        # If step is active, at least 1 and at most c chickens move
+        cnf.append([-active(k)] + m_k)
+        cnf.extend(CardEnc.atmost(lits=m_k, bound=c, vpool=v))
+        # If step is not active, zero chickens move
+        for p in range(1, N + 1):
+            cnf.append([active(k), -move(p, k)])
+
+        # --- State Evolution ---
+        # Boat flips bank if active, stays if not
+        cnf.append([-active(k), -boat_at_A(k), -boat_at_A(k + 1)])
+        cnf.append([-active(k), boat_at_A(k), boat_at_A(k + 1)])
+        cnf.append([active(k), -boat_at_A(k), boat_at_A(k + 1)])
+        cnf.append([active(k), boat_at_A(k), -boat_at_A(k + 1)])
+
+        for p in range(1, N + 1):
+            # Chicken location changes only if they move
+            cnf.append([-move(p, k), -at_A(p, k), -at_A(p, k + 1)])
+            cnf.append([-move(p, k), at_A(p, k), at_A(p, k + 1)])
+            cnf.append([move(p, k), -at_A(p, k), at_A(p, k + 1)])
+            cnf.append([move(p, k), at_A(p, k), -at_A(p, k + 1)])
+
+        # --- Time Progression ---
+        for t_now in range(T + 1):
+            # If not active, T_{k+1} = T_k
+            cnf.append([active(k), -time(k, t_now), time(k + 1, t_now)])
+
+            # If active, for each mover p, T_{k+1} >= T_k + duration(p)
+            for p in range(1, N + 1):
+                d_p = durations[p - 1]
+                if t_now + d_p > T:
+                    cnf.append([-active(k), -time(k, t_now), -move(p, k)])
                 else:
-                    new_A = A_side | S
-                    new_side = 'A'
+                    # Next step cannot start before current trip arrives
+                    for t_illegal in range(t_now + d_p):
+                        cnf.append([-active(k), -time(k, t_now), -move(p, k), -time(k + 1, t_illegal)])
 
-                new_path = path + [(time, sorted(S))]
-                heappush(pq, (new_time, new_A, new_side, new_path))
+            # Monotonicity: Time never goes backwards
+            cnf.append([-time(k, t_now)] + [time(k + 1, t_next) for t_next in range(t_now, T + 1)])
 
+        # Each step has exactly one timestamp
+        cnf.extend(CardEnc.equals(lits=[time(k, t) for t in range(T + 1)], bound=1, vpool=v))
+
+        # --- Padding/Goal Logic ---
+        # If the goal isn't reached, the step MUST be active (enforces progress)
+        is_goal_k = v.id(f"goal_{k}")
+        cnf.append([is_goal_k] + [at_A(p, k) for p in range(1, N + 1)])
+        for p in range(1, N + 1):
+            cnf.append([-is_goal_k, -at_A(p, k)])
+        cnf.append([is_goal_k, active(k)])
+
+    # 3. Final Goal: All chickens on Bank B at end of step K
+    for p in range(1, N + 1):
+        cnf.append([-at_A(p, K)])
+
+    # 4. Solver Execution
+    with Minicard(bootstrap_with=cnf) as solver:
+        if solver.solve():
+            model = set(solver.get_model())
+            solution = []
+            for k in range(K):
+                if active(k) in model:
+                    t_val = next(t for t in range(T + 1) if time(k, t) in model)
+                    movers = [p for p in range(1, N + 1) if move(p, k) in model]
+                    solution.append((t_val, sorted(movers)))
+                else:
+                    break
+            return solution
     return None
 
 
-# Q3 — Optimization: find minimal T
-
-
 def find_duration(durations, c):
-    lo, hi = 0, sum(durations)
+    """
+    Dijkstra-based solver: Guaranteed to find the minimal time.
+    """
+    import itertools
+    N = len(durations)
+    start_state = (tuple(range(N)), True)  # (indices of chickens at A, boat is at A)
+    pq = [(0, start_state)]
+    visited = {start_state: 0}
 
-    while lo < hi:
-        mid = (lo + hi) // 2
-        if gen_solution(durations, c, mid) is not None:
-            hi = mid
-        else:
-            lo = mid + 1
+    while pq:
+        d, (chickens_A, boat_A) = heapq.heappop(pq)
+        if d > visited.get((chickens_A, boat_A), float('inf')): continue
+        if not chickens_A: return d  # Goal state
 
-    return lo
+        current_bank = list(chickens_A) if boat_A else [i for i in range(N) if i not in chickens_A]
+        for size in range(1, c + 1):
+            for combo in itertools.combinations(current_bank, size):
+                move_d = max(durations[i] for i in combo)
+                next_d = d + move_d
+                next_A = tuple(sorted(set(chickens_A) - set(combo))) if boat_A else tuple(
+                    sorted(set(chickens_A) | set(combo)))
+                next_state = (next_A, not boat_A)
+
+                if next_d < visited.get(next_state, float('inf')):
+                    visited[next_state] = next_d
+                    heapq.heappush(pq, (next_d, next_state))
+    return -1
